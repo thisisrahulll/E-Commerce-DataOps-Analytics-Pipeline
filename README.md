@@ -4,57 +4,48 @@ An end-to-end data engineering pipeline for processing and analyzing e-commerce 
 
 ## Project Overview
 
-This project demonstrates a complete data engineering pipeline built through cloud UI interfaces (Azure Portal, Databricks, Google Colab). Raw CSV data is stored in Azure Data Lake Storage (ADLS) and processed with PySpark in Databricks into a cleaned Parquet silver layer. A separate Google Colab notebook uploads payment data to Files.io MySQL and product category translations to Files.io MongoDB.
+This project demonstrates a complete data engineering pipeline built through cloud UI interfaces (Azure Portal, Databricks, Google Colab). Raw CSV data is stored in Azure Data Lake Storage (ADLS) and processed through a series of Databricks notebooks into a cleaned Parquet silver layer. A separate Google Colab script uploads data to Files.io MySQL and MongoDB.
 
 **Key Achievement**: Built a data pipeline using cloud-native tools without writing everything locally, demonstrating proficiency with Azure Data Lake Storage, Databricks, and managed database services.
 
 ## Architecture
 
 ```
-                         CSV Raw Data
+                         CSV Raw Data (6 tables)
                               │
                               ▼
-              ┌───────────────────────────────────────┐
-              │    Azure Data Lake Storage (ADLS)     │
-              │    olisthappystorage / happykacontainer│
-              └───────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Azure Databricks — 4 sequential notebooks                                  │
+│                                                                              │
+│  01_ingestion.py    Read 6 CSVs from ADLS → register temp views             │
+│         │                                                                    │
+│         ▼                                                                    │
+│  02_transformation.py  Clean, dedupe, convert dates, delivery metrics       │
+│         │                                                                    │
+│         ▼                                                                    │
+│  03_join_enrichment.py  Left-join 6 tables + MongoDB category translations  │
+│         │                                                                    │
+│         ▼                                                                    │
+│  04_upload.py  Write final Parquet to ADLS silver/                          │
+└──────────────────────────────────────────────────────────────────────────────┘
                               │
                               ▼
-              ┌───────────────────────────────────────┐
-              │          Azure Databricks             │
-              │  ┌─────────────────────────────────┐  │
-              │  │   PySpark Transformation        │  │
-              │  │   1. Read 6 raw CSV tables       │  │
-              │  │   2. Clean & deduplicate         │  │
-              │  │   3. Convert date columns        │  │
-              │  │   4. Calculate delivery metrics  │  │
-              │  │   5. Join all tables (5 lefts)   │  │
-              │  │   6. Enrich with MongoDB lookup  │  │
-              │  │   7. Remove duplicate columns    │  │
-              │  │   8. Write Parquet to silver/    │  │
-              │  └─────────────────────────────────┘  │
-              └───────────────────────────────────────┘
-                              │
-                              ▼
-              ┌───────────────────────────────────────┐
-              │    ADLS silver/ layer (Parquet)       │
-              └───────────────────────────────────────┘
+              ADLS silver/ layer (Parquet)
 
-              ┌───────────────────────────────────────┐
-              │          Google Colab                 │
-              │  ┌──────────────┐  ┌───────────────┐  │
-              │  │ MySQL Upload │  │ MongoDB Upload│  │
-              │  │ (Files.io)   │  │ (Files.io)    │  │
-              │  └──────────────┘  └───────────────┘  │
-              └───────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────────┐
+│  Google Colab — upload_databases.py                                         │
+│                                                                              │
+│  MySQL Upload    order_payments.csv → Files.io MySQL (batch inserts)        │
+│  MongoDB Upload  category_translation.csv → Files.io MongoDB (insert_many)  │
+└──────────────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Technology Stack
 
 | Category | Technology | Purpose |
 |----------|------------|---------|
-| **Data Processing** | Azure Databricks | PySpark-based data transformation |
-| **Data Lake** | Azure Data Lake Storage (ADLS) | Raw CSV and cleaned Parquet storage |
+| **Data Processing** | Azure Databricks | PySpark notebooks (ingest → transform → join → upload) |
+| **Data Lake** | Azure Data Lake Storage (ADLS) | Raw CSVs and cleaned Parquet storage |
 | **Database (SQL)** | Files.io MySQL | Order payments storage |
 | **Database (NoSQL)** | Files.io MongoDB | Product categories storage |
 | **Development** | Google Colab | Database uploads |
@@ -62,7 +53,7 @@ This project demonstrates a complete data engineering pipeline built through clo
 
 ## Dataset
 
-The pipeline processes e-commerce data from six source tables stored in ADLS:
+Six source tables stored in ADLS (`abfss://happykacontainer@olisthappystorage.dfs.core.windows.net/raw/`):
 
 | Table | File | Key Columns |
 |-------|------|-------------|
@@ -73,92 +64,31 @@ The pipeline processes e-commerce data from six source tables stored in ADLS:
 | Sellers | `olist_sellers_dataset.csv` | seller_id, seller_city, seller_state |
 | Customers | `olist_customers_dataset.csv` | customer_id, customer_city, customer_state |
 
-**Source**: E-Commerce Dataset (uploaded to ADLS `abfss://happykacontainer@olisthappystorage.dfs.core.windows.net/raw/`)
+## Databricks Notebooks
 
-## Databricks Processing
+### 01_ingestion.py — Read Raw Data
+- Reads all 6 CSV tables from ADLS using `spark.read.csv()`
+- Registers each DataFrame as a temporary view for downstream notebooks
 
-### Notebook: Data Transformation
+### 02_transformation.py — Clean & Transform
+- Deduplicates rows and drops all-null rows
+- Converts timestamp strings to date types
+- Calculates delivery metrics (actual delivery time, estimated time, delay)
 
-The Databricks notebook reads raw CSVs from ADLS, joins all six tables, and writes a single cleaned Parquet file to the silver layer:
+### 03_join_enrichment.py — Join & Enrich
+- Left-joins all 6 tables into a single wide table
+- Reads product category translations from Files.io MongoDB via pymongo
+- Removes duplicate columns produced by joins
 
-#### 1. Data Ingestion
-- Read all six CSV tables from ADLS using `spark.read.csv()`
-
-#### 2. Cleaning & Deduplication
-```python
-def clean_dataframe(df, name):
-    print('cleaning ' + name)
-    return df.dropDuplicates().na.drop('all')
-
-orders_df = clean_dataframe(orders_df, 'Orders')
-```
-
-#### 3. Date Conversion
-```python
-from pyspark.sql.functions import to_date, col
-
-orders_df = orders_df.withColumn('order_purchase_timestamp', to_date(col('order_purchase_timestamp'))) \
-    .withColumn('order_delivered_customer_date', to_date(col('order_delivered_customer_date'))) \
-    .withColumn('order_estimated_delivery_date', to_date(col('order_estimated_delivery_date')))
-```
-
-#### 4. Delivery Metrics
-```python
-from pyspark.sql.functions import datediff
-
-orders_df = orders_df.withColumn('order_delivery_time',
-    datediff(col('order_delivered_customer_date'), col('order_purchase_timestamp')))
-
-orders_df = orders_df.withColumn('order_estimated_delivery_time',
-    datediff(col('order_estimated_delivery_date'), col('order_purchase_timestamp')))
-
-orders_df = orders_df.withColumn('delay time',
-    col('order_delivery_time') - col('order_estimated_delivery_time'))
-```
-
-#### 5. Join Operations (5 left joins)
-```python
-final_df = orders_df \
-    .join(customers_df,  orders_df.customer_id == customers_df.customer_id,  'left') \
-    .join(payments_df,   orders_df.order_id    == payments_df.order_id,      'left') \
-    .join(items_df,      'order_id', 'left') \
-    .join(products_df,   items_df.product_id   == products_df.product_id,   'left') \
-    .join(sellers_df,    items_df.seller_id    == sellers_df.seller_id,     'left')
-```
-
-#### 6. MongoDB Enrichment
-```python
-# Product category translations from MongoDB (Files.io)
-mongo_spark_df = spark.createDataFrame(mongo_df)
-final_df = final_df.join(mongo_spark_df, 'product_category_name', 'left')
-```
-
-#### 7. Duplicate Column Cleanup
-```python
-def remove_duplicate_columns(df):
-    seen = set()
-    to_drop = [c for c in df.columns if c in seen or seen.add(c)]
-    return df.drop(*to_drop)
-
-final_df = remove_duplicate_columns(final_df)
-```
-
-#### 8. Write to Silver Layer
-```python
-final_df.write.mode('overwrite').parquet(
-    'abfss://happykacontainer@olisthappystorage.dfs.core.windows.net/silver'
-)
-```
+### 04_upload.py — Write Silver Layer
+- Writes the final enriched DataFrame to ADLS `silver/` as Parquet
 
 ## Google Colab Processing
 
-### MySQL Upload (Files.io)
+### upload_databases.py — MySQL & MongoDB Uploads
 
-The Google Colab notebook connects to Files.io MySQL and uploads order payments data in batches of 500 records to the `olist_order_payments` table.
-
-### MongoDB Upload (Files.io)
-
-The Google Colab notebook connects to Files.io MongoDB and uploads product category translation data using `insert_many()` to the `product_categories` collection.
+- **MySQL**: Creates `olist_order_payments` table, uploads CSV in batches of 500 records via Files.io
+- **MongoDB**: Uploads `product_category_name_translation.csv` via `insert_many()` to Files.io
 
 ## Files.io Services
 
@@ -172,21 +102,29 @@ The Google Colab notebook connects to Files.io MongoDB and uploads product categ
 ```
 e-commerce-dataops-analytics-pipeline/
 │
-├── README.md                           # This file
-├── mycodes/
-│   ├── Databricks Transormation.ipynb  # Original Databricks notebook
-│   └── googlecolabcodes.py             # Original Google Colab code
+├── README.md
+├── architecture/
+│   └── architecture.md
 ├── databricks/
 │   └── notebooks/
-│       └── 01_ingestion.py             # Cleaned Databricks notebook
-├── architecture/
-│   └── architecture.md                 # System architecture
-├── screenshots/                        # Cloud UI screenshots
+│       ├── 01_ingestion.py           # Step 1: Read raw CSVs from ADLS
+│       ├── 02_transformation.py      # Step 2: Clean, dedupe, dates, metrics
+│       ├── 03_join_enrichment.py     # Step 3: Join 6 tables + MongoDB
+│       └── 04_upload.py              # Step 4: Write Parquet to silver
+├── googlecolab/
+│   └── upload_databases.py           # MySQL + MongoDB uploads (Files.io)
+├── screenshots/
 │   ├── azure/
 │   └── databricks/
-└── docs/                               # Documentation
+└── docs/
     └── troubleshooting.md
 ```
+
+## Running the Notebooks
+
+1. Upload all 4 Databricks notebooks to your Databricks workspace
+2. Run them **in order** (01 → 02 → 03 → 04) — each depends on temp views from the previous
+3. In Google Colab, install dependencies and run `upload_databases.py`
 
 ## Learning Outcomes
 

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document describes the architecture of the E-Commerce DataOps & Analytics Pipeline, a data engineering solution built through cloud UI interfaces using Azure Data Lake Storage (ADLS), Databricks, and managed database services.
+This document describes the architecture of the E-Commerce DataOps & Analytics Pipeline, a data engineering solution built through cloud UI interfaces using Azure Data Lake Storage (ADLS), Databricks notebooks, and managed database services.
 
 ## Architecture Diagram
 
@@ -24,22 +24,20 @@ This document describes the architecture of the E-Commerce DataOps & Analytics P
                                       ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                        Azure Databricks Workspace                           │
-│  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                    Databricks Cluster                               │   │
-│  │                                                                     │   │
-│  │  ┌─────────────────────────────────────────────────────────────┐   │   │
-│  │  │              Data Transformation Notebook                  │   │   │
-│  │  │                                                             │   │   │
-│  │  │  1. Read 6 raw CSV tables from ADLS                        │   │   │
-│  │  │  2. Clean & deduplicate orders                              │   │   │
-│  │  │  3. Convert date columns                                    │   │   │
-│  │  │  4. Calculate delivery time & delay metrics                 │   │   │
-│  │  │  5. Left-join all 6 tables                                  │   │   │
-│  │  │  6. Enrich with MongoDB product category translations       │   │   │
-│  │  │  7. Remove duplicate columns from joins                     │   │   │
-│  │  │  8. Write cleaned Parquet to silver/                        │   │   │
-│  │  └─────────────────────────────────────────────────────────────┘   │   │
-│  └─────────────────────────────────────────────────────────────────────┘   │
+│                                                                             │
+│  ┌──────────────────────┐   ┌──────────────────────┐                       │
+│  │ 01_ingestion.py      │──▶│ 02_transformation.py │                       │
+│  │ Read 6 CSVs          │   │ Clean, dates, metrics│                       │
+│  │ Register temp views  │   │ Register temp views  │                       │
+│  └──────────────────────┘   └──────────────────────┘                       │
+│                                      │                                      │
+│                                      ▼                                      │
+│  ┌──────────────────────┐   ┌──────────────────────┐                       │
+│  │ 03_join_enrichment.py│──▶│ 04_upload.py         │                       │
+│  │ Join 6 tables        │   │ Write Parquet        │                       │
+│  │ + MongoDB lookup     │   │ to silver/           │                       │
+│  └──────────────────────┘   └──────────────────────┘                       │
+│                                                                             │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                                       │ .write.mode("overwrite").parquet()
@@ -53,82 +51,46 @@ This document describes the architecture of the E-Commerce DataOps & Analytics P
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                        Google Colab                                         │
 │  ┌─────────────────────────────────────────────────────────────────────┐   │
-│  │                    Database Upload Scripts                          │   │
+│  │              upload_databases.py                                    │   │
 │  │                                                                     │   │
-│  │  ┌─────────────────────────────────────────────────────────────┐   │   │
-│  │  │              MySQL Upload (Files.io)                        │   │   │
-│  │  │                                                             │   │   │
-│  │  │  1. Connect to Files.io MySQL                               │   │   │
-│  │  │  2. Create olist_order_payments table                       │   │   │
-│  │  │  3. Upload order_payments CSV in batches                    │   │   │
-│  │  └─────────────────────────────────────────────────────────────┘   │   │
-│  │                                                                     │   │
-│  │  ┌─────────────────────────────────────────────────────────────┐   │   │
-│  │  │              MongoDB Upload (Files.io)                      │   │   │
-│  │  │                                                             │   │   │
-│  │  │  1. Connect to Files.io MongoDB                             │   │   │
-│  │  │  2. Upload product_category_name_translation.csv            │   │   │
-│  │  │  3. Insert into product_categories collection               │   │   │
-│  │  └─────────────────────────────────────────────────────────────┘   │   │
+│  │  ┌─────────────────────────┐  ┌─────────────────────────────┐      │   │
+│  │  │  MySQL Upload           │  │  MongoDB Upload             │      │   │
+│  │  │  Files.io MySQL         │  │  Files.io MongoDB           │      │   │
+│  │  │  Batch inserts (500)    │  │  insert_many()              │      │   │
+│  │  └─────────────────────────┘  └─────────────────────────────┘      │   │
 │  └─────────────────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
                           ┌───────────┴───────────┐
-                          │                       │
                           ▼                       ▼
 ┌─────────────────────────────┐     ┌─────────────────────────────┐
 │      Files.io MySQL         │     │      Files.io MongoDB       │
-│   (Structured Data)         │     │    (Unstructured Data)      │
-│                             │     │                             │
-│  Host: wap8nx.h.filess.io  │     │  Host: nx1y7k.h.filess.io  │
-│  Port: 3307                │     │  Port: 61004               │
-│  Database: ProjectBrazilian │     │  Database: ProjectMongoDB   │
-│  Table: olist_order_payments│     │  Collection: product_       │
-│                             │     │           categories        │
-│  • order_id                │     │                             │
-│  • payment_sequential      │     │  • product_category_name    │
-│  • payment_type            │     │  • product_category_name_   │
-│  • payment_installments    │     │           english           │
+│  olist_order_payments       │     │  product_categories         │
+│  • order_id                │     │  • product_category_name    │
+│  • payment_sequential      │     │  • product_category_name_   │
+│  • payment_type            │     │           english           │
+│  • payment_installments    │     │                             │
 │  • payment_value           │     │                             │
 └─────────────────────────────┘     └─────────────────────────────┘
 ```
 
 ## Data Flow
 
-### Phase 1: Data Processing (Databricks + ADLS)
+### Phase 1: Databricks Notebooks (run in order)
 
-1. **Data Ingestion**
-   - Source: ADLS (`abfss://happykacontainer@olisthappystorage.dfs.core.windows.net/raw/`)
-   - Files: 6 CSV tables (orders, payments, items, products, sellers, customers)
-   - Method: `spark.read.csv()` with header and inferSchema
+| Step | Notebook | Action | Output |
+|------|----------|--------|--------|
+| 1 | `01_ingestion.py` | Read 6 CSVs from ADLS | Register `raw_*` temp views |
+| 2 | `02_transformation.py` | Clean, dedupe, convert dates, delivery metrics | Register `cleaned_*` temp views |
+| 3 | `03_join_enrichment.py` | Left-join 6 tables + MongoDB lookup | Register `final_enriched` temp view |
+| 4 | `04_upload.py` | Write Parquet to ADLS silver | `silver/` directory |
 
-2. **Data Cleaning**
-   - Deduplicate rows and drop all-null rows
-   - Convert timestamp strings to date types
-   - Calculate delivery metrics (actual delivery time, estimated time, delay)
+### Phase 2: Google Colab
 
-3. **Join Operations**
-   - Left-join all 6 tables into a single wide table:
-     orders → customers → payments → items → products → sellers
-   - Enrich with MongoDB product category translations (read via pymongo from Files.io)
-
-4. **Data Export**
-   - Remove duplicate columns produced by joins
-   - Write single cleaned Parquet to ADLS silver layer
-
-### Phase 2: Database Uploads (Google Colab)
-
-1. **MySQL Upload (Files.io)**
-   - Source: `olist_order_payments_dataset.csv`
-   - Connection: Files.io MySQL service
-   - Method: Batch insertion (500 records per batch)
-   - Table: `olist_order_payments`
-
-2. **MongoDB Upload (Files.io)**
-   - Source: `product_category_name_translation.csv`
-   - Connection: Files.io MongoDB service
-   - Method: `insert_many()` for bulk insertion
-   - Collection: `product_categories`
+| Action | Source | Destination | Method |
+|--------|--------|-------------|--------|
+| MySQL upload | `olist_order_payments_dataset.csv` | Files.io MySQL `olist_order_payments` | Batch inserts (500/batch) |
+| MongoDB upload | `product_category_name_translation.csv` | Files.io MongoDB `product_categories` | `insert_many()` |
 
 ## Technology Components
 
